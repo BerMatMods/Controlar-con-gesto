@@ -15,7 +15,7 @@
             display: flex;
             justify-content: center;
             align-items: center;
-            background-color: #000;
+            background-color: #000; /* Dark background for Three.js scene */
         }
         
         .container {
@@ -25,8 +25,36 @@
             overflow: hidden;
         }
         
+        /* Fullscreen Three.js canvas on dark background */
+        #three-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 1;
+        }
+
+        /* Picture-in-picture webcam + landmarks box */
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 320px;
+            height: 240px;
+            border: 2px solid #ffffff;
+            border-radius: 8px;
+            overflow: hidden;
+            background-color: #000;
+            z-index: 10;
+            box-shadow: 0 0 12px rgba(0, 0, 0, 0.8);
+        }
+
         #webcam {
             position: absolute;
+            top: 0;
+            left: 0;
             width: 100%;
             height: 100%;
             object-fit: cover;
@@ -43,16 +71,6 @@
             pointer-events: none;
         }
         
-        #three-canvas {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            pointer-events: none;
-            z-index: 5;
-        }
-        
         #status {
             position: absolute;
             top: 20px;
@@ -62,33 +80,58 @@
             padding: 10px;
             border-radius: 5px;
             font-family: Arial, sans-serif;
-            z-index: 10;
+            z-index: 20;
         }
 
-        #links-para{
+        /* Shape selector dropdown */
+        #shape-selector {
             position: absolute;
-            bottom: 5px;
-            left: 5px;
-            font-family: Helvetica, sans-serif;
-            font-size: 16px;
-            background-color: rgba(255, 255, 255, 0.5);
-            padding: 10px;
+            top: 20px;
+            right: 20px;
+            z-index: 20;
+            font-family: Arial, sans-serif;
+            font-size: 14px;
+            background-color: rgba(0, 0, 0, 0.7);
+            color: #ffffff;
+            border: 1px solid #444;
+            border-radius: 4px;
+            padding: 6px 8px;
         }
 
-        a {
-            color: #0000FF !important;
+        /* Small matrix-style signature text at the bottom */
+        #signature {
+            position: absolute;
+            bottom: 8px;
+            right: 12px;
+            font-family: "Courier New", monospace;
+            font-size: 11px;
+            letter-spacing: 1px;
+            color: #00ff00;
+            opacity: 0.75;
+            text-shadow: 0 0 4px #00ff00;
+            z-index: 30;
+            user-select: none;
+            pointer-events: none;
         }
     </style>
 </head>
 <body>
     <div class="container">
-        <video id="webcam" autoplay playsinline></video>
-        <canvas id="canvas"></canvas>
         <div id="three-canvas"></div>
+        <div id="video-container">
+            <video id="webcam" autoplay playsinline></video>
+            <canvas id="canvas"></canvas>
+        </div>
         <div id="status">Loading MediaPipe...</div>
+        <select id="shape-selector">
+            <option value="sphere">Sphere</option>
+            <option value="cube">Cube</option>
+            <option value="torus">Torus</option>
+            <option value="icosahedron">Icosahedron</option>
+            <option value="particleCube">Particle Cube</option>
+        </select>
+        <div id="signature">Made By Promit</div>
     </div>
-
-    <p id="links-para"><a href="https://x.com/measure_plan" target="_blank">Twitter</a> | <a href="https://www.instagram.com/stereo.drift/" target="_blank">Instagram</a> | <a href="https://github.com/collidingScopes/threejs-handtracking-101" target="_blank">Source Code</a> | <a href="https://buymeacoffee.com/stereodrift" target="_blank">❤️</a></p>
 
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
@@ -101,10 +144,13 @@
             const canvasCtx = canvasElement.getContext('2d');
             const statusElement = document.getElementById('status');
             const threeContainer = document.getElementById('three-canvas');
+            const videoContainer = document.getElementById('video-container');
+            const shapeSelector = document.getElementById('shape-selector');
             
             // Three.js variables
             let scene, camera, renderer;
-            let sphere, solidMesh, wireframeMesh;
+            let sphere, solidMesh, wireframeMesh, particleSystem;
+            let currentShape = 'sphere';
             
             // Hand tracking variables
             let rightHandActive = false;
@@ -115,10 +161,16 @@
             let targetSphereSize = 1.0;  // Target size based on hand gesture
             const smoothingFactor = 0.15; // Adjust this value between 0-1 (lower = smoother but slower)
 
+            // Dynamic movement state (for "Iron Man" style motion)
+            let lastRightIndexTip = null;
+            let rightHandSpeed = 0; // How fast the right hand is moving
+
             // Keep canvas size in sync with window size
             function updateCanvasSize() {
-                canvasElement.width = window.innerWidth;
-                canvasElement.height = window.innerHeight;
+                if (!videoContainer) return;
+                const rect = videoContainer.getBoundingClientRect();
+                canvasElement.width = rect.width;
+                canvasElement.height = rect.height;
             }
             
             // Initialize and properly set element sizes
@@ -184,6 +236,48 @@
                 return neonColors[Math.floor(Math.random() * neonColors.length)];
             }
             
+            // Create or update the geometry of the existing meshes
+            function updateShapeGeometry(shapeType) {
+                if (!solidMesh || !wireframeMesh) return;
+
+                // Toggle visibility depending on shape
+                const useParticles = shapeType === 'particleCube';
+                solidMesh.visible = !useParticles;
+                wireframeMesh.visible = !useParticles;
+                if (particleSystem) {
+                    particleSystem.visible = useParticles;
+                }
+
+                if (useParticles) {
+                    // Particle cube uses its own geometry; nothing else to do here
+                    return;
+                }
+
+                let geometry;
+                switch (shapeType) {
+                    case 'cube':
+                        geometry = new THREE.BoxGeometry(3, 3, 3);
+                        break;
+                    case 'torus':
+                        geometry = new THREE.TorusGeometry(2, 0.6, 24, 64);
+                        break;
+                    case 'icosahedron':
+                        geometry = new THREE.IcosahedronGeometry(2, 1);
+                        break;
+                    case 'sphere':
+                    default:
+                        geometry = new THREE.SphereGeometry(2, 32, 32);
+                        break;
+                }
+
+                // Dispose old geometries
+                if (solidMesh.geometry) solidMesh.geometry.dispose();
+                if (wireframeMesh.geometry) wireframeMesh.geometry.dispose();
+
+                solidMesh.geometry = geometry;
+                wireframeMesh.geometry = geometry.clone();
+            }
+
             // Initialize Three.js
             function initThreeJS() {
                 // Create scene
@@ -207,10 +301,10 @@
                 renderer.setClearColor(0x000000, 0); // Transparent background
                 threeContainer.appendChild(renderer.domElement);
                 
-                // Create a sphere with vibrant neon color fill and white wireframe
-                const geometry = new THREE.SphereGeometry(2, 32, 32);
+                // Create a base shape with vibrant neon color fill and white wireframe
+                const baseGeometry = new THREE.SphereGeometry(2, 32, 32);
                 
-                // Create a group to hold both the solid and wireframe meshes
+                // Create a group to hold both the solid, wireframe and particle meshes
                 sphere = new THREE.Group();
                 
                 // Create solid mesh with neon color and slight transparency
@@ -219,7 +313,7 @@
                     transparent: true,
                     opacity: 0.5
                 });
-                solidMesh = new THREE.Mesh(geometry, solidMaterial);
+                solidMesh = new THREE.Mesh(baseGeometry, solidMaterial);
                 sphere.add(solidMesh);
                 
                 // Create wireframe mesh with white color
@@ -228,14 +322,52 @@
                     wireframe: true,
                     transparent: false,
                 });
-                wireframeMesh = new THREE.Mesh(geometry, wireframeMaterial);
+                wireframeMesh = new THREE.Mesh(baseGeometry.clone(), wireframeMaterial);
                 sphere.add(wireframeMesh);
+
+                // Create dense particle cube (approx "millions" effect without killing performance)
+                const particleCount = 75000;
+                const positions = new Float32Array(particleCount * 3);
+
+                for (let i = 0; i < particleCount; i++) {
+                    // Random point inside a cube of side ~4 (centered)
+                    const x = (Math.random() - 0.5) * 4;
+                    const y = (Math.random() - 0.5) * 4;
+                    const z = (Math.random() - 0.5) * 4;
+                    positions[i * 3] = x;
+                    positions[i * 3 + 1] = y;
+                    positions[i * 3 + 2] = z;
+                }
+
+                const particlesGeometry = new THREE.BufferGeometry();
+                particlesGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+                const particlesMaterial = new THREE.PointsMaterial({
+                    color: 0x00ffff,
+                    size: 0.03,
+                    transparent: true,
+                    opacity: 0.8,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false
+                });
+
+                particleSystem = new THREE.Points(particlesGeometry, particlesMaterial);
+                particleSystem.visible = false; // only visible when "Particle Cube" is selected
+                sphere.add(particleSystem);
                 scene.add(sphere);
                 
                 // Add some ambient light
                 const ambientLight = new THREE.AmbientLight(0xffffff, 1.0);
                 scene.add(ambientLight);
                 
+                // Hook up shape selector
+                if (shapeSelector) {
+                    shapeSelector.addEventListener('change', (e) => {
+                        currentShape = e.target.value;
+                        updateShapeGeometry(currentShape);
+                    });
+                }
+
                 // Start animation loop
                 animate();
             }
@@ -244,19 +376,19 @@
             function animate() {
                 requestAnimationFrame(animate);
                 
-                // Rotate the sphere continuously, regardless of hand interaction
+                // Rotate the shape, with extra motion based on right-hand speed
                 if (sphere) {
-                    // Remove the condition that stops rotation during hand interaction
-                    sphere.rotation.x += 0.003;
-                    sphere.rotation.y += 0.008;
+                    const speedBoost = 1 + rightHandSpeed * 15; // Faster hand movement = faster rotation
+                    sphere.rotation.x += 0.003 * speedBoost;
+                    sphere.rotation.y += 0.008 * speedBoost;
                     
                     // Add pulsing glow effect to the neon fill
                     const time = Date.now() * 0.001; // Convert to seconds
-                    const pulseIntensity = 0.1 * Math.sin(time * 2) + 0.9; // Oscillate between 0.8 and 1.0
+                    const pulseIntensity = 0.1 * Math.sin(time * 4 + rightHandSpeed * 10) + 0.9;
                     
                     // Apply pulse to opacity
                     if (solidMesh && solidMesh.material) {
-                        solidMesh.material.opacity = 0.4 + 0.1 * pulseIntensity;
+                        solidMesh.material.opacity = 0.35 + 0.15 * pulseIntensity;
                     }
                 }
                 
@@ -385,11 +517,8 @@
                 // Clear canvas
                 canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
                 
-                // Make sure canvas size matches window
-                if (canvasElement.width !== window.innerWidth || 
-                    canvasElement.height !== window.innerHeight) {
-                    updateCanvasSize();
-                }
+                // Keep landmark canvas in sync with the video container
+                updateCanvasSize();
                 
                 // Reset the tracking flags for this frame
                 rightHandActive = false;
@@ -412,10 +541,9 @@
                         drawLandmarks(landmarks, isLeftHand);
                         
                         if (!isLeftHand) {
-                            // RIGHT HAND: Control sphere size with thumb-index distance
-                            // Get thumb tip and index finger tip positions
-                            const thumbTip = landmarks[4];
-                            const indexTip = landmarks[8];
+                            // RIGHT HAND: drives size and dynamic motion
+                            const thumbTip = landmarks[4];  // thumb tip
+                            const indexTip = landmarks[8];  // index finger tip
                             
                             // Calculate the distance between thumb and index finger
                             const pinchDistance = calculateDistance(thumbTip, indexTip);
@@ -433,15 +561,40 @@
                                 // Linear mapping from pinch distance to sphere size
                                 targetSphereSize = 0.2 + (pinchDistance - 0.05) * (2.0 - 0.2) / (0.25 - 0.05);
                             }
-                            
+
+                            // Map right-hand position to world coordinates to move the shape
+                            if (sphere && indexTip) {
+                                // Normalized hand coords (0-1) -> world space
+                                const targetX = (0.5 - indexTip.x) * 8;         // left/right
+                                const targetY = (indexTip.y - 0.5) * 6;         // up/down
+                                const depth = -indexTip.z;                       // MediaPipe: negative is closer
+                                const targetZ = 2 + depth * 6;                   // closer hand pulls shape toward camera
+
+                                const targetPos = new THREE.Vector3(targetX, targetY, targetZ);
+
+                                // Estimate hand speed from frame-to-frame motion
+                                if (lastRightIndexTip) {
+                                    const dx = indexTip.x - lastRightIndexTip.x;
+                                    const dy = indexTip.y - lastRightIndexTip.y;
+                                    const dz = indexTip.z - lastRightIndexTip.z;
+                                    const instSpeed = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                                    // Smooth speed for stability
+                                    rightHandSpeed = rightHandSpeed + (instSpeed - rightHandSpeed) * 0.3;
+                                }
+                                lastRightIndexTip = { x: indexTip.x, y: indexTip.y, z: indexTip.z };
+
+                                // Smoothly move the shape toward the hand
+                                sphere.position.lerp(targetPos, 0.2);
+                            }
+
                             // Apply smooth interpolation toward the target size
                             currentSphereSize = currentSphereSize + (targetSphereSize - currentSphereSize) * smoothingFactor;
-                            
+
                             // Apply the smoothed size to the sphere
                             if (sphere) {
                                 sphere.scale.set(currentSphereSize, currentSphereSize, currentSphereSize);
                             }
-                            
+
                             rightHandActive = true;
                         } else {
                             // LEFT HAND: Change color when index finger touches sphere
@@ -467,6 +620,8 @@
                     }
                 } else {
                     statusElement.textContent = 'No hands detected';
+                    // Slowly decay speed when no hands are visible
+                    rightHandSpeed *= 0.9;
                 }
             }
             

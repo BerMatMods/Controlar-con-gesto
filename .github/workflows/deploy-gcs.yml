@@ -1,0 +1,47 @@
+name: Deploy to Google Cloud Storage
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    env:
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCS_BUCKET_NAME: ${{ secrets.GCS_BUCKET_NAME }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          service_account_key: ${{ secrets.GCP_SA_KEY }}
+          export_default_credentials: true
+
+      - name: Upload static site to GCS bucket
+        run: |
+          if [ -z "$GCS_BUCKET_NAME" ]; then
+            echo "GCS_BUCKET_NAME secret is not set."
+            exit 1
+          fi
+
+          # Sync the handtracking demo (repo root) to the bucket
+          gsutil -m rsync -r -d \
+            -x "(\.git/|\.github/|node_modules/|demo\.png)" \
+            . \
+            gs://$GCS_BUCKET_NAME
+
+      - name: Set website configuration (optional, first run)
+        run: |
+          gsutil web set -m index.html -e 404.html gs://$GCS_BUCKET_NAME || true
+
